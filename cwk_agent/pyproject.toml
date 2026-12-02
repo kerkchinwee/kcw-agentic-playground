@@ -14,8 +14,15 @@ dependencies = [
     "langchain-openai",
     "langchain-mistralai",
     "langgraph>=0.2",
+    "opentelemetry-sdk>=1.27",
 ]
 
 [tool.setuptools]
-packages = ["cwk_agent", "cwk_agent._models", "cwk_agent._cache", "cwk_agent._orchestrator"]
+packages = [
+    "cwk_agent",
+    "cwk_agent._models",
+    "cwk_agent._cache",
+    "cwk_agent._orchestrator",
+    "cwk_agent._tracing",
+]
 package-dir = {"cwk_agent" = "."}

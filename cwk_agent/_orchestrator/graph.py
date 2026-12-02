@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
+
 from langgraph.graph import END, START, StateGraph
 
-from .. import _models
+from .. import _models, _tracing
 from .._cache import conversation_cache, persistent_cache
 from . import judge as judge_mod
 from .prompts import build_rewrite_prompt, build_system_prompt
@@ -15,11 +17,22 @@ def _cache_lookup(state: GraphState) -> dict:
     cfg = state["config"]
     query = state["query"]
 
-    hit = conversation_cache.get(cfg.scope, cfg.kind, query, threshold=cfg.match_threshold)
-    tier = conversation_cache
-    if hit is None:
-        hit = persistent_cache.get(cfg.scope, cfg.kind, query, threshold=cfg.match_threshold)
-        tier = persistent_cache
+    with _tracing.tracer.start_as_current_span("orchestrator.cache_lookup") as span:
+        span.set_attribute("query", query)
+        span.set_attribute("scope", cfg.scope)
+        span.set_attribute("kind", cfg.kind.value)
+
+        hit = conversation_cache.get(cfg.scope, cfg.kind, query, threshold=cfg.match_threshold)
+        tier = conversation_cache
+        if hit is None:
+            hit = persistent_cache.get(cfg.scope, cfg.kind, query, threshold=cfg.match_threshold)
+            tier = persistent_cache
+
+        span.set_attribute("cache_hit", hit is not None)
+        if hit is not None:
+            span.set_attribute(
+                "cache_tier", "conversation" if tier is conversation_cache else "persistent"
+            )
 
     return {"cache_hit": hit, "cache_tier": tier if hit is not None else None}
 
@@ -39,23 +52,29 @@ def _rewrite_or_fallback(state: GraphState) -> dict:
     system = build_system_prompt(persona=cfg.persona, guardrails=cfg.guardrails)
     prompt = build_rewrite_prompt(query=state["query"], cached_result=hit.result)
 
-    try:
-        response = _models.invoke(
-            model=cfg.model,
-            messages=[{"role": "user", "content": prompt}],
-            system=system,
-            temperature=cfg.temperature,
-            max_tokens=cfg.max_tokens,
-            tools=None,
-            **cfg.model_kwargs,
-        )
-    except Exception:
-        return {"provider_reachable": False}
+    with _tracing.tracer.start_as_current_span("orchestrator.rewrite_or_fallback") as span:
+        try:
+            response = _models.invoke(
+                model=cfg.model,
+                messages=[{"role": "user", "content": prompt}],
+                system=system,
+                temperature=cfg.temperature,
+                max_tokens=cfg.max_tokens,
+                tools=None,
+                **cfg.model_kwargs,
+            )
+        except Exception as exc:
+            span.set_attribute("provider_reachable", False)
+            span.record_exception(exc)
+            return {"provider_reachable": False}
 
-    text = response.text.strip()
-    if text == _STALE_MARKER:
-        return {"provider_reachable": True, "is_stale": True}
-    return {"provider_reachable": True, "is_stale": False, "reasoning_text": text}
+        text = response.text.strip()
+        is_stale = text == _STALE_MARKER
+        span.set_attribute("provider_reachable", True)
+        span.set_attribute("is_stale", is_stale)
+        if is_stale:
+            return {"provider_reachable": True, "is_stale": True}
+        return {"provider_reachable": True, "is_stale": False, "reasoning_text": text}
 
 
 def _rewrite_router(state: GraphState) -> str:
@@ -69,7 +88,9 @@ def _rewrite_router(state: GraphState) -> str:
 def _invalidate(state: GraphState) -> dict:
     hit = state["cache_hit"]
     tier = state["cache_tier"]
-    tier.invalidate(hit.entry_id)
+    with _tracing.tracer.start_as_current_span("orchestrator.invalidate") as span:
+        span.set_attribute("entry_id", hit.entry_id)
+        tier.invalidate(hit.entry_id)
     return {}
 
 
@@ -85,37 +106,56 @@ def _full_reasoning(state: GraphState) -> dict:
     messages: list[dict[str, str]] = [{"role": "user", "content": user_content}]
     response = None
 
-    for _ in range(cfg.max_tool_iterations):
-        response = _models.invoke(
-            model=cfg.model,
-            messages=messages,
-            system=system,
-            temperature=cfg.temperature,
-            max_tokens=cfg.max_tokens,
-            tools=cfg.tools,
-            **cfg.model_kwargs,
-        )
-        if not response.tool_calls or cfg.tool_executor is None:
-            break
+    with _tracing.tracer.start_as_current_span("orchestrator.full_reasoning") as span:
+        span.set_attribute("retries", state.get("retries", 0))
+        iterations = 0
+        for _ in range(cfg.max_tool_iterations):
+            iterations += 1
+            response = _models.invoke(
+                model=cfg.model,
+                messages=messages,
+                system=system,
+                temperature=cfg.temperature,
+                max_tokens=cfg.max_tokens,
+                tools=cfg.tools,
+                **cfg.model_kwargs,
+            )
+            if not response.tool_calls or cfg.tool_executor is None:
+                break
 
-        tool_results = [
-            f"{tc.name} -> {cfg.tool_executor(tc.name, tc.arguments)}" for tc in response.tool_calls
-        ]
-        messages.append({"role": "assistant", "content": response.text or "(calling tools)"})
-        messages.append({"role": "user", "content": "Tool results:\n" + "\n".join(tool_results)})
+            tool_results = []
+            for tc in response.tool_calls:
+                with _tracing.tracer.start_as_current_span("orchestrator.tool_call") as tool_span:
+                    tool_span.set_attribute("tool.name", tc.name)
+                    tool_span.set_attribute("tool.arguments", json.dumps(tc.arguments, default=str))
+                    result = cfg.tool_executor(tc.name, tc.arguments)
+                    tool_span.set_attribute("tool.result", str(result))
+                tool_results.append(f"{tc.name} -> {result}")
+
+            messages.append({"role": "assistant", "content": response.text or "(calling tools)"})
+            messages.append({"role": "user", "content": "Tool results:\n" + "\n".join(tool_results)})
+
+        span.set_attribute("tool_iterations", iterations)
+        span.set_attribute("reasoning_text", response.text)
 
     return {"reasoning_text": response.text}
 
 
 def _judge(state: GraphState) -> dict:
     cfg = state["config"]
-    result = judge_mod.validate(
-        query=state["query"],
-        reasoning_text=state["reasoning_text"],
-        persona=cfg.persona,
-        guardrails=cfg.guardrails,
-        judge_model=cfg.judge_model,
-    )
+    with _tracing.tracer.start_as_current_span("orchestrator.judge") as span:
+        result = judge_mod.validate(
+            query=state["query"],
+            reasoning_text=state["reasoning_text"],
+            persona=cfg.persona,
+            guardrails=cfg.guardrails,
+            judge_model=cfg.judge_model,
+        )
+        span.set_attribute("judge.fulfillment", result.fulfillment)
+        span.set_attribute("judge.groundedness", result.groundedness)
+        span.set_attribute("judge.guardrail_compliance", result.guardrail_compliance)
+        span.set_attribute("judge.passed", result.passed)
+        span.set_attribute("judge.feedback", result.feedback)
     return {"judge_result": result}
 
 
@@ -132,13 +172,18 @@ def _judge_router(state: GraphState) -> str:
 def _prepare_retry(state: GraphState) -> dict:
     result = state["judge_result"]
     feedback = f"Failed: {', '.join(result.failed_criteria)}. {result.feedback}"
-    return {"retries": state.get("retries", 0) + 1, "feedback": feedback}
+    retries = state.get("retries", 0) + 1
+    with _tracing.tracer.start_as_current_span("orchestrator.prepare_retry") as span:
+        span.set_attribute("retries", retries)
+        span.set_attribute("failed_criteria", result.failed_criteria)
+    return {"retries": retries, "feedback": feedback}
 
 
 def _cache_write(state: GraphState) -> dict:
     cfg = state["config"]
-    conversation_cache.put(cfg.scope, cfg.kind, state["query"], state["reasoning_text"])
-    persistent_cache.put(cfg.scope, cfg.kind, state["query"], state["reasoning_text"])
+    with _tracing.tracer.start_as_current_span("orchestrator.cache_write"):
+        conversation_cache.put(cfg.scope, cfg.kind, state["query"], state["reasoning_text"])
+        persistent_cache.put(cfg.scope, cfg.kind, state["query"], state["reasoning_text"])
     return {}
 
 

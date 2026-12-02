@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Iterator
 from typing import Any
@@ -7,6 +8,7 @@ from typing import Any
 from langchain.chat_models import init_chat_model
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
+from .. import _tracing
 from .types import ModelResponse, ToolCall, ToolSpec
 
 _ROLE_TO_MESSAGE = {
@@ -91,28 +93,49 @@ def invoke(
     tools: list[ToolSpec] | None,
     **model_kwargs: Any,
 ) -> ModelResponse:
-    llm = _build_llm(model=model, max_tokens=max_tokens, tools=tools, model_kwargs=model_kwargs)
-    lc_messages = _build_messages(messages, system)
+    with _tracing.tracer.start_as_current_span("llm.invoke") as span:
+        span.set_attribute("llm.model", model)
+        span.set_attribute("llm.max_tokens", max_tokens)
+        span.set_attribute("llm.system", system or "")
+        span.set_attribute("llm.messages", json.dumps(messages))
+        if model_kwargs:
+            span.set_attribute("llm.model_kwargs", json.dumps(model_kwargs, default=str))
+        if tools:
+            span.set_attribute("llm.tool_names", [t.name for t in tools])
 
-    response = llm.invoke(lc_messages)
+        llm = _build_llm(model=model, max_tokens=max_tokens, tools=tools, model_kwargs=model_kwargs)
+        lc_messages = _build_messages(messages, system)
 
-    tool_calls = [
-        ToolCall(id=tc.get("id") or "", name=tc["name"], arguments=tc.get("args", {}))
-        for tc in response.tool_calls
-    ]
+        response = llm.invoke(lc_messages)
 
-    usage = response.usage_metadata or {}
+        tool_calls = [
+            ToolCall(id=tc.get("id") or "", name=tc["name"], arguments=tc.get("args", {}))
+            for tc in response.tool_calls
+        ]
 
-    return ModelResponse(
-        text=_extract_text(response.content),
-        tool_calls=tool_calls,
-        stop_reason=response.response_metadata.get("finish_reason", ""),
-        usage={
-            "input_tokens": usage.get("input_tokens", 0),
-            "output_tokens": usage.get("output_tokens", 0),
-        },
-        raw=response,
-    )
+        usage = response.usage_metadata or {}
+
+        result = ModelResponse(
+            text=_extract_text(response.content),
+            tool_calls=tool_calls,
+            stop_reason=response.response_metadata.get("finish_reason", ""),
+            usage={
+                "input_tokens": usage.get("input_tokens", 0),
+                "output_tokens": usage.get("output_tokens", 0),
+            },
+            raw=response,
+        )
+
+        span.set_attribute("llm.response_text", result.text)
+        span.set_attribute("llm.stop_reason", result.stop_reason)
+        span.set_attribute("llm.usage.input_tokens", result.usage["input_tokens"])
+        span.set_attribute("llm.usage.output_tokens", result.usage["output_tokens"])
+        if tool_calls:
+            span.set_attribute(
+                "llm.response_tool_calls",
+                json.dumps([{"name": tc.name, "arguments": tc.arguments} for tc in tool_calls], default=str),
+            )
+        return result
 
 
 def stream(
@@ -128,10 +151,22 @@ def stream(
     available on the final aggregated message, so callers that need those
     should use `invoke()` instead.
     """
-    llm = _build_llm(model=model, max_tokens=max_tokens, tools=tools, model_kwargs=model_kwargs)
-    lc_messages = _build_messages(messages, system)
+    with _tracing.tracer.start_as_current_span("llm.stream") as span:
+        span.set_attribute("llm.model", model)
+        span.set_attribute("llm.max_tokens", max_tokens)
+        span.set_attribute("llm.system", system or "")
+        span.set_attribute("llm.messages", json.dumps(messages))
+        if model_kwargs:
+            span.set_attribute("llm.model_kwargs", json.dumps(model_kwargs, default=str))
 
-    for chunk in llm.stream(lc_messages):
-        text = _extract_text(chunk.content)
-        if text:
-            yield text
+        llm = _build_llm(model=model, max_tokens=max_tokens, tools=tools, model_kwargs=model_kwargs)
+        lc_messages = _build_messages(messages, system)
+
+        chunks: list[str] = []
+        for chunk in llm.stream(lc_messages):
+            text = _extract_text(chunk.content)
+            if text:
+                chunks.append(text)
+                yield text
+
+        span.set_attribute("llm.response_text", "".join(chunks))
