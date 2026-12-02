@@ -34,7 +34,7 @@ class OrchestratorConfig:
 @dataclass
 class OrchestratorResponse:
     text: str
-    source: str  # "cache_rewrite" | "cache_fallback" | "full_reasoning" | "needs_human_feedback"
+    source: str  # "cache_rewrite" | "cache_fallback" | "full_reasoning" | "needs_human_feedback" | "needs_clarification"
     tags: list[str] = field(default_factory=list)
     judge_result: JudgeResult | None = None
 
@@ -49,6 +49,7 @@ class GraphState(TypedDict, total=False):
 
     reasoning_text: str
     is_stale: bool
+    escalation: str | None  # "tool_unavailable" | "sensitive_data" | "policy" | "other" | "needs_clarification"
 
     judge_result: JudgeResult | None
     retries: int

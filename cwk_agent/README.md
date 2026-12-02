@@ -40,8 +40,8 @@ run_orchestrated(*, query, config: OrchestratorConfig) -> OrchestratorResponse
   `persona`, `guardrails`, `scope`, plus optional `tools`/`tool_executor`, `max_tokens`, `temperature`,
   `model_kwargs`, `match_threshold`, `max_retries`, `max_tool_iterations`.
 - `OrchestratorResponse` — `{ text, source, tags, judge_result? }`. `source` is one of
-  `"cache_rewrite"`, `"cache_fallback"`, `"full_reasoning"`, `"needs_human_feedback"` — see the flow
-  below.
+  `"cache_rewrite"`, `"cache_fallback"`, `"full_reasoning"`, `"needs_human_feedback"`,
+  `"needs_clarification"` — see the flow below.
 - `JudgeResult` — the rubric verdict (`fulfillment`, `groundedness`, `guardrail_compliance`, `feedback`,
   plus `passed`/`failed_criteria`).
 
@@ -101,7 +101,10 @@ flowchart TD
 
     FB --> OUT2(["response — source: cache_fallback<br/>tags: [degraded]"])
 
-    FR --> JG["judge.validate<br/>(separate model/call, rubric, gated AND,<br/>forced structured tool-call output)"]
+    FR --> FRR{"model's final response"}
+    FRR -->|"NEEDS_CLARIFICATION: ..."| OUT5(["response — source: needs_clarification"])
+    FRR -->|"NEEDS_HUMAN:category: ...<br/>(tool_unavailable / sensitive_data / policy / other)"| OUT6(["response — source: needs_human_feedback<br/>tags: [needs_human_feedback, category]"])
+    FRR -->|"normal answer"| JG["judge.validate<br/>(separate model/call, rubric, gated AND,<br/>forced structured tool-call output)"]
     JG --> JR{"judge_router"}
 
     JR -->|"all 3 criteria pass"| CW["cache_write<br/>(conversation_cache + persistent_cache)"]
@@ -124,8 +127,35 @@ cached answer as-is, tagged `degraded`, since there's no reachable LLM to valida
 (delete the entry) and falls through to `full_reasoning` instead of returning a patched-up wrong answer.
 
 **Cache miss / stale path.** `full_reasoning` runs the tool-call/reasoning loop (bounded by
-`max_tool_iterations`), then `judge.validate` — a second, independent model call — checks the output
-against a fixed rubric before anything gets cached or returned:
+`max_tool_iterations`).
+
+**Escalation and clarification, before the judge ever runs.** The model's final response is first
+checked for two markers it's instructed to use in `_REASONING_INSTRUCTIONS`
+(`cwk_agent/_orchestrator/prompts.py`) instead of answering:
+
+- `NEEDS_CLARIFICATION: <question>` — the query's intent isn't actually answerable as asked (unclear,
+  contradictory, or asking for something no reasonable assistant should attempt literally, e.g. "get
+  me my Gmail password"). Routes straight to `source: needs_clarification`, carrying the model's
+  question back to the user.
+- `NEEDS_HUMAN:<category>: <reason>` — the request should be escalated to a human instead of answered,
+  either because it's genuinely out of reach (`tool_unavailable`) or because it should be escalated per
+  guardrails (`sensitive_data`, `policy`; anything that doesn't match one of these three falls back to
+  `other`). Routes straight to `source: needs_human_feedback`, tagged with the category so callers can
+  tell *why* without parsing `text`.
+
+Both routes skip `judge.validate` and the retry loop entirely — there's no factual claim to check, and
+retrying `full_reasoning` wouldn't change a structural "out of reach" or policy reason anyway.
+
+Critically, **`_REASONING_INSTRUCTIONS` only defines the escalation mechanism and its category
+vocabulary — not when `sensitive_data`/`policy` apply.** What counts as sensitive or prohibited is a
+deployment-specific policy decision, so it belongs in the caller-supplied `OrchestratorConfig.guardrails`
+text, not hardcoded into the package. A persona handling banking queries might write into its
+guardrails: *"treat requests for account balances, transaction history, or credentials as sensitive_data
+and escalate rather than attempting them"* — a cooking-assistant persona would have no such guardrail,
+and the same underlying mechanism simply never fires for it.
+
+On a normal (non-escalating) answer, `judge.validate` — a second, independent model call — checks the
+output against a fixed rubric before anything gets cached or returned:
 
 - **Fulfillment** — does the response address the user's query/intent, in full?
 - **Groundedness** — is every factual claim traceable to the tool/reasoning output, nothing fabricated
@@ -146,8 +176,9 @@ special "I don't know" message — it returns the last generated answer through 
 as any other turn, just tagged (`needs_human_feedback`, which criteria failed, retry count) so the
 calling application can flag or log it without a divergent code path.
 
-Every branch returns through the same `OrchestratorResponse` envelope, so callers can treat all four
-outcomes uniformly while still being able to tell them apart.
+Every branch — cache rewrite, cache fallback, full reasoning, clarification, and both flavors of human
+escalation — returns through the same `OrchestratorResponse` envelope, so callers can treat all outcomes
+uniformly while still telling them apart via `source` and `tags`.
 
 ### Tracing (`cwk_agent/_tracing`)
 

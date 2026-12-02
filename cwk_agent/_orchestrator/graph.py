@@ -11,6 +11,9 @@ from .prompts import build_rewrite_prompt, build_system_prompt
 from .state import GraphState, OrchestratorResponse
 
 _STALE_MARKER = "STALE"
+_NEEDS_HUMAN_PREFIX = "NEEDS_HUMAN:"
+_NEEDS_CLARIFICATION_PREFIX = "NEEDS_CLARIFICATION:"
+_NEEDS_HUMAN_CATEGORIES = {"tool_unavailable", "sensitive_data", "policy"}
 
 
 def _cache_lookup(state: GraphState) -> dict:
@@ -136,9 +139,38 @@ def _full_reasoning(state: GraphState) -> dict:
             messages.append({"role": "user", "content": "Tool results:\n" + "\n".join(tool_results)})
 
         span.set_attribute("tool_iterations", iterations)
-        span.set_attribute("reasoning_text", response.text)
+        text = response.text.strip()
+        span.set_attribute("reasoning_text", text)
+
+        marker_text = text
+        if len(marker_text) >= 2 and marker_text[0] == marker_text[-1] and marker_text[0] in "`\"'":
+            marker_text = marker_text[1:-1].strip()
+
+        if marker_text.startswith(_NEEDS_HUMAN_PREFIX):
+            remainder = marker_text[len(_NEEDS_HUMAN_PREFIX):].strip()
+            category, _, reason = remainder.partition(":")
+            category = category.strip()
+            if category not in _NEEDS_HUMAN_CATEGORIES:
+                category, reason = "other", remainder
+            span.set_attribute("escalation", category)
+            return {"reasoning_text": reason.strip(), "escalation": category}
+        if marker_text.startswith(_NEEDS_CLARIFICATION_PREFIX):
+            span.set_attribute("escalation", "needs_clarification")
+            return {
+                "reasoning_text": marker_text[len(_NEEDS_CLARIFICATION_PREFIX):].strip(),
+                "escalation": "needs_clarification",
+            }
 
     return {"reasoning_text": response.text}
+
+
+def _full_reasoning_router(state: GraphState) -> str:
+    escalation = state.get("escalation")
+    if escalation == "needs_clarification":
+        return "clarify"
+    if escalation in _NEEDS_HUMAN_CATEGORIES or escalation == "other":
+        return "escalate_immediate"
+    return "judge"
 
 
 def _judge(state: GraphState) -> dict:
@@ -208,6 +240,26 @@ def _full_reasoning_response(state: GraphState) -> dict:
     }
 
 
+def _escalate_immediate_response(state: GraphState) -> dict:
+    category = state.get("escalation", "other")
+    return {
+        "response": OrchestratorResponse(
+            text=state["reasoning_text"],
+            source="needs_human_feedback",
+            tags=["needs_human_feedback", category],
+        )
+    }
+
+
+def _clarification_response(state: GraphState) -> dict:
+    return {
+        "response": OrchestratorResponse(
+            text=state["reasoning_text"],
+            source="needs_clarification",
+        )
+    }
+
+
 def _escalate_response(state: GraphState) -> dict:
     result = state["judge_result"]
     tags = ["needs_human_feedback", *result.failed_criteria, f"retries={state.get('retries', 0)}"]
@@ -235,6 +287,8 @@ def _build_graph():
     graph.add_node("cache_fallback_response", _cache_fallback_response)
     graph.add_node("full_reasoning_response", _full_reasoning_response)
     graph.add_node("escalate_response", _escalate_response)
+    graph.add_node("escalate_immediate_response", _escalate_immediate_response)
+    graph.add_node("clarification_response", _clarification_response)
 
     graph.add_edge(START, "cache_lookup")
     graph.add_conditional_edges(
@@ -250,7 +304,15 @@ def _build_graph():
         },
     )
     graph.add_edge("invalidate", "full_reasoning")
-    graph.add_edge("full_reasoning", "judge")
+    graph.add_conditional_edges(
+        "full_reasoning",
+        _full_reasoning_router,
+        {
+            "judge": "judge",
+            "escalate_immediate": "escalate_immediate_response",
+            "clarify": "clarification_response",
+        },
+    )
     graph.add_conditional_edges(
         "judge",
         _judge_router,
@@ -263,6 +325,8 @@ def _build_graph():
     graph.add_edge("cache_fallback_response", END)
     graph.add_edge("full_reasoning_response", END)
     graph.add_edge("escalate_response", END)
+    graph.add_edge("escalate_immediate_response", END)
+    graph.add_edge("clarification_response", END)
 
     return graph.compile()
 
