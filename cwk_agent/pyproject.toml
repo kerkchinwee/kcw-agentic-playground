@@ -13,8 +13,9 @@ dependencies = [
     "langchain-anthropic",
     "langchain-openai",
     "langchain-mistralai",
+    "langgraph>=0.2",
 ]
 
 [tool.setuptools]
-packages = ["cwk_agent", "cwk_agent._models", "cwk_agent._cache"]
+packages = ["cwk_agent", "cwk_agent._models", "cwk_agent._cache", "cwk_agent._orchestrator"]
 package-dir = {"cwk_agent" = "."}
