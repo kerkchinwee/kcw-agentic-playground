@@ -6,7 +6,7 @@ from .semantic_cache import SemanticCache
 from .store import InMemoryStore, SqliteStore
 from .types import CacheHit, CacheKind
 
-_DB_PATH = os.environ.get("CWK_AGENT_CACHE_DB", "cwk_agent_cache.sqlite3")
+_DB_PATH = os.environ.get("KCW_AGENT_CACHE_DB", "kcw_agent_cache.sqlite3")
 
 # In-process, no persistence - for the current conversation's context window.
 conversation_cache = SemanticCache(InMemoryStore(), default_ttl_seconds=1800)

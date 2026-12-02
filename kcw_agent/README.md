@@ -1,4 +1,4 @@
-# cwk_agent
+# kcw_agent
 
 A provider-agnostic LLM invocation layer, an internal semantic cache, and a LangGraph-based
 orchestrator that uses both to answer queries from cache when it safely can and fall back to full
@@ -6,7 +6,7 @@ reasoning (with a judged retry loop) when it can't.
 
 ## Public Interface
 
-Everything the package exposes lives in `cwk_agent/__init__.py`.
+Everything the package exposes lives in `kcw_agent/__init__.py`.
 
 ### Model invocation
 
@@ -50,7 +50,7 @@ the orchestrator uses, not something calling code should touch directly.
 
 ## Design & Architecture
 
-### Semantic cache (`cwk_agent/_cache`)
+### Semantic cache (`kcw_agent/_cache`)
 
 Why it exists: if a new query is semantically close to one already answered ("recipe for cheesecake"
 vs. "how to bake a cheesecake"), redoing the full tool-call + reasoning pass to answer it again wastes
@@ -58,7 +58,7 @@ tokens and latency for no benefit.
 
 - **Matching is semantic, not exact-text**: queries are embedded via an LLM provider's embedding API
   (`init_embeddings`, default `openai:text-embedding-3-small`, overridable via
-  `CWK_AGENT_EMBEDDING_MODEL`) and compared by cosine similarity.
+  `KCW_AGENT_EMBEDDING_MODEL`) and compared by cosine similarity.
 - **Isolation**: every entry is keyed by `scope` (e.g. `"{user_id}:{purpose}"`) and `CacheKind`
   (`TOOL_OUTPUT`, `REASONING`, `MILESTONE`, `CONTEXT`), so one user/purpose's cached results never leak
   into another's, and different categories of cached content don't collide with each other.
@@ -77,7 +77,7 @@ tokens and latency for no benefit.
   caller that decides an entry is stale can delete it (`SemanticCache.invalidate(entry_id)`) without
   re-running the similarity search.
 
-### Orchestrator (`cwk_agent/_orchestrator`)
+### Orchestrator (`kcw_agent/_orchestrator`)
 
 A [LangGraph](https://github.com/langchain-ai/langgraph) graph that decides, per query, whether to
 answer from cache (rewritten or raw), run the full reasoning/tool loop, or escalate. It sits on top of
@@ -131,7 +131,7 @@ cached answer as-is, tagged `degraded`, since there's no reachable LLM to valida
 
 **Escalation and clarification, before the judge ever runs.** The model's final response is first
 checked for two markers it's instructed to use in `_REASONING_INSTRUCTIONS`
-(`cwk_agent/_orchestrator/prompts.py`) instead of answering:
+(`kcw_agent/_orchestrator/prompts.py`) instead of answering:
 
 - `NEEDS_CLARIFICATION: <question>` — the query's intent isn't actually answerable as asked (unclear,
   contradictory, or asking for something no reasonable assistant should attempt literally, e.g. "get
@@ -180,7 +180,7 @@ Every branch — cache rewrite, cache fallback, full reasoning, clarification, a
 escalation — returns through the same `OrchestratorResponse` envelope, so callers can treat all outcomes
 uniformly while still telling them apart via `source` and `tags`.
 
-### Tracing (`cwk_agent/_tracing`)
+### Tracing (`kcw_agent/_tracing`)
 
 Why it exists: when a run takes an unexpected path (wrong cache tier, a judge misfire, a stale rewrite
 that shouldn't have passed), the only way to find out why is to see the exact inputs/outputs at each
@@ -213,8 +213,8 @@ step that led there — not just the final answer.
   extra instrumentation code required.
 - **Local-only, no network.** Spans are exported to a local SQLite file (`SqliteSpanExporter`, same
   pattern as the semantic cache's `SqliteStore`) rather than any hosted backend — there's no dependency
-  on reaching an external collector. Path is overridable via `CWK_AGENT_TRACE_DB` (default
-  `cwk_agent_traces.sqlite3`). Export is synchronous (`SimpleSpanProcessor`) so a span is written as
+  on reaching an external collector. Path is overridable via `KCW_AGENT_TRACE_DB` (default
+  `kcw_agent_traces.sqlite3`). Export is synchronous (`SimpleSpanProcessor`) so a span is written as
   soon as it ends rather than sitting in a buffer that could be lost without an explicit shutdown —
   appropriate for a local debugging tool, not high-throughput telemetry.
 - **SQL-queryable by design**, so a monitoring dashboard can be built directly against the trace file

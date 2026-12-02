@@ -13,7 +13,7 @@ _embedder: Embeddings | None = None
 def get_embedder() -> Embeddings:
     global _embedder
     if _embedder is None:
-        model = os.environ.get("CWK_AGENT_EMBEDDING_MODEL", _DEFAULT_MODEL)
+        model = os.environ.get("KCW_AGENT_EMBEDDING_MODEL", _DEFAULT_MODEL)
         _embedder = init_embeddings(model)
     return _embedder
 
