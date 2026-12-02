@@ -3,11 +3,12 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+import uuid
 from typing import Any, Protocol
 
 from ._embeddings import embed
 from ._similarity import get_cosine_similarity
-from .types import CacheEntry, CacheKind
+from .types import CacheEntry, CacheHit, CacheKind
 
 
 class CacheStore(Protocol):
@@ -28,7 +29,9 @@ class CacheStore(Protocol):
 
     def best_match(
         self, scope: str, kind: CacheKind, query: str, *, threshold: float
-    ) -> Any | None: ...
+    ) -> CacheHit | None: ...
+
+    def invalidate(self, entry_id: str) -> None: ...
 
 
 class InMemoryStore(CacheStore):
@@ -65,7 +68,7 @@ class InMemoryStore(CacheStore):
 
     def best_match(
         self, scope: str, kind: CacheKind, query: str, *, threshold: float
-    ) -> Any | None:
+    ) -> CacheHit | None:
         now = time.time()
         self._entries = [e for e in self._entries if not e.is_expired(now)]
         candidates = [e for e in self._entries if e.scope == scope and e.kind == kind]
@@ -75,7 +78,10 @@ class InMemoryStore(CacheStore):
         best = max(candidates, key=lambda e: get_cosine_similarity(e.embedding, query_embedding))
         if get_cosine_similarity(best.embedding, query_embedding) < threshold:
             return None
-        return best.result
+        return CacheHit(entry_id=best.id, result=best.result)
+
+    def invalidate(self, entry_id: str) -> None:
+        self._entries = [e for e in self._entries if e.id != entry_id]
 
 
 class SqliteStore:
@@ -90,7 +96,7 @@ class SqliteStore:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS cache_entries (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    id TEXT PRIMARY KEY,
                     scope TEXT NOT NULL,
                     kind TEXT NOT NULL,
                     query TEXT NOT NULL,
@@ -121,10 +127,11 @@ class SqliteStore:
             conn.execute(
                 """
                 INSERT INTO cache_entries
-                    (scope, kind, query, embedding, result, created_at, ttl_seconds, metadata)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    (id, scope, kind, query, embedding, result, created_at, ttl_seconds, metadata)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
+                    uuid.uuid4().hex,
                     scope,
                     kind.value,
                     query,
@@ -138,12 +145,12 @@ class SqliteStore:
 
     def best_match(
         self, scope: str, kind: CacheKind, query: str, *, threshold: float
-    ) -> Any | None:
+    ) -> CacheHit | None:
         now = time.time()
         with self._connect() as conn:
             conn.execute("DELETE FROM cache_entries WHERE created_at + ttl_seconds < ?", (now,))
             rows = conn.execute(
-                "SELECT embedding, result FROM cache_entries WHERE scope = ? AND kind = ?",
+                "SELECT id, embedding, result FROM cache_entries WHERE scope = ? AND kind = ?",
                 (scope, kind.value),
             ).fetchall()
 
@@ -151,14 +158,20 @@ class SqliteStore:
             return None
 
         query_embedding = embed(query)
+        best_id: str | None = None
         best_result: Any = None
         best_score = -1.0
-        for embedding_json, result_json in rows:
+        for entry_id, embedding_json, result_json in rows:
             score = get_cosine_similarity(json.loads(embedding_json), query_embedding)
             if score > best_score:
                 best_score = score
+                best_id = entry_id
                 best_result = json.loads(result_json)
 
         if best_score < threshold:
             return None
-        return best_result
+        return CacheHit(entry_id=best_id, result=best_result)
+
+    def invalidate(self, entry_id: str) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM cache_entries WHERE id = ?", (entry_id,))

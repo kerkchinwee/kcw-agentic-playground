@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from .store import CacheStore
-from .types import CacheKind
+from .types import CacheHit, CacheKind
 
 DEFAULT_THRESHOLD = 0.85
 
@@ -35,7 +35,7 @@ class SemanticCache:
         query: str,
         *,
         threshold: float = DEFAULT_THRESHOLD,
-    ) -> Any | None:
+    ) -> CacheHit | None:
         return self._store.best_match(scope, kind, query, threshold=threshold)
 
     def put(
@@ -56,3 +56,6 @@ class SemanticCache:
             ttl_seconds=ttl_seconds if ttl_seconds is not None else self._default_ttl_seconds,
             metadata=metadata or {},
         )
+
+    def invalidate(self, entry_id: str) -> None:
+        self._store.invalidate(entry_id)

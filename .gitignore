@@ -67,3 +67,6 @@ dmypy.json
 
 # macOS
 .DS_Store
+
+# cwk_agent local cache artifacts
+*.sqlite3
