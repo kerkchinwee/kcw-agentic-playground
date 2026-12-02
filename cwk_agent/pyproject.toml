@@ -16,5 +16,5 @@ dependencies = [
 ]
 
 [tool.setuptools]
-packages = ["cwk_agent", "cwk_agent._models"]
+packages = ["cwk_agent", "cwk_agent._models", "cwk_agent._cache"]
 package-dir = {"cwk_agent" = "."}
