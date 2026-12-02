@@ -148,3 +148,45 @@ calling application can flag or log it without a divergent code path.
 
 Every branch returns through the same `OrchestratorResponse` envelope, so callers can treat all four
 outcomes uniformly while still being able to tell them apart.
+
+### Tracing (`cwk_agent/_tracing`)
+
+Why it exists: when a run takes an unexpected path (wrong cache tier, a judge misfire, a stale rewrite
+that shouldn't have passed), the only way to find out why is to see the exact inputs/outputs at each
+step that led there — not just the final answer.
+
+- **OpenTelemetry spans**, nested to mirror the call tree: a root `orchestrator.run` span wraps the
+  whole query, with child spans for every orchestrator node. Concretely, what each span records:
+  - `orchestrator.run` — `query`, `scope`, `model`, `judge_model`, `response.source`, `response.tags`.
+  - `orchestrator.cache_lookup` — `query`, `scope`, `kind`, `cache_hit`, `cache_tier` (which tier hit).
+  - `orchestrator.rewrite_or_fallback` — `provider_reachable`, `is_stale`.
+  - `orchestrator.invalidate` — `entry_id` of the deleted cache entry.
+  - `orchestrator.full_reasoning` — `retries` going in, `tool_iterations` used, final `reasoning_text`.
+  - `orchestrator.tool_call` (one per tool call) — `tool.name`, `tool.arguments`, `tool.result`.
+  - `orchestrator.judge` — `judge.fulfillment`, `judge.groundedness`, `judge.guardrail_compliance`,
+    `judge.passed`, `judge.feedback`.
+  - `orchestrator.prepare_retry` — new `retries` count, `failed_criteria`.
+  - `orchestrator.cache_write` — no attributes; the span itself just marks when the write happened.
+  - `llm.invoke`/`llm.stream` (one per model call, nested under whichever node called it) — the full
+    request (`llm.model`, `llm.max_tokens`, `llm.system`, `llm.messages` as JSON, `llm.model_kwargs`,
+    `llm.tool_names`) and response (`llm.response_text`, `llm.stop_reason`, `llm.usage.input_tokens`,
+    `llm.usage.output_tokens`, `llm.response_tool_calls` as JSON).
+
+  Note this means **full prompt/response text, tool arguments, and tool results are logged verbatim**,
+  with no redaction — necessary for root-causing judge/reasoning failures, but worth keeping in mind if
+  queries or tool outputs ever carry sensitive data, since it all lands in the local trace file as-is.
+- **Provider SDKs' own instrumentation nests in for free.** The Anthropic SDK emits its own OTel span
+  (`anthropic.messages.create`, with `gen_ai.*`/`anthropic.*` semantic-convention attributes — token
+  usage, cache read/write tokens, stop reason, response id) for the raw HTTP call. Since it reads the
+  ambient OTel context, it automatically nests under whichever `llm.invoke` span triggered it, with no
+  extra instrumentation code required.
+- **Local-only, no network.** Spans are exported to a local SQLite file (`SqliteSpanExporter`, same
+  pattern as the semantic cache's `SqliteStore`) rather than any hosted backend — there's no dependency
+  on reaching an external collector. Path is overridable via `CWK_AGENT_TRACE_DB` (default
+  `cwk_agent_traces.sqlite3`). Export is synchronous (`SimpleSpanProcessor`) so a span is written as
+  soon as it ends rather than sitting in a buffer that could be lost without an explicit shutdown —
+  appropriate for a local debugging tool, not high-throughput telemetry.
+- **SQL-queryable by design**, so a monitoring dashboard can be built directly against the trace file
+  later without a separate ingestion step.
+- **Known gap**: spans record total call duration, not time-to-first-token/time-per-output-token —
+  meaningful only for the streaming path (`stream()`), which the orchestrator doesn't currently use.
