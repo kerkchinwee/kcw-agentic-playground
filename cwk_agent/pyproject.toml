@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cwk-agent"
+version = "0.1.0"
+description = "CWK agent harness"
+requires-python = ">=3.11"
+dependencies = [
+    "python-dotenv>=1.2",
+    "langchain>=1.5",
+    "langchain-anthropic",
+    "langchain-openai",
+    "langchain-mistralai",
+]
+
+[tool.setuptools]
+packages = ["cwk_agent", "cwk_agent._models"]
+package-dir = {"cwk_agent" = "."}
