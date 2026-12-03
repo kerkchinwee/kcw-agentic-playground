@@ -11,33 +11,47 @@ Everything the package exposes lives in `kcw_agent/__init__.py`.
 ### Model invocation
 
 ```python
-invoke(*, model, messages, system=None, max_tokens=1024, tools=None, temperature=None, **model_kwargs) -> ModelResponse
-stream(*, model, messages, system=None, max_tokens=1024, tools=None, temperature=None, **model_kwargs) -> Iterator[str]
+invoke(*, model, messages, system=None, max_tokens=1024, tools=None, temperature=None, base_url, api_key, **model_kwargs) -> ModelResponse
+stream(*, model, messages, system=None, max_tokens=1024, tools=None, temperature=None, base_url, api_key, **model_kwargs) -> Iterator[str]
 ```
 
-- Only `model` and `max_tokens` are required. `temperature` is named explicitly since it's the most
-  common sampling param, but it's optional — omit it and it's simply never sent, rather than defaulted
-  to some value. Anything else optional and provider-specific (e.g. `thinking={"type": "adaptive"}`,
-  `top_p`, ...) goes through `**model_kwargs` and is forwarded as-is; there's no hardcoded allowlist to
-  grow every time a new param is needed, and an unsupported one surfaces as a normal error from the
-  provider rather than being silently dropped.
+- `model`, `max_tokens`, `base_url`, and `api_key` are required. `temperature` is named explicitly
+  since it's the most common sampling param, but it's optional — omit it and it's simply never sent,
+  rather than defaulted to some value. Anything else optional and provider-specific (e.g.
+  `thinking={"type": "adaptive"}`, `top_p`, ...) goes through `**model_kwargs` and is forwarded as-is;
+  there's no hardcoded allowlist to grow every time a new param is needed, and an unsupported one
+  surfaces as a normal error from the provider rather than being silently dropped.
 - `ModelResponse`, `ToolCall`, `ToolSpec` — normalized dataclasses, independent of provider.
 - Calls go through LangChain's universal `init_chat_model("provider:model_name", ...)`, so swapping
-  model/provider/account is a string + env var change, not a code change. Provider credentials are
-  picked up the standard LangChain way (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `MISTRAL_API_KEY`, etc.);
-  `.env` is auto-loaded on import via `python-dotenv`.
-- If `GENAI_API_HOST`/`GENAI_API_KEY` are set, they're applied generically as `base_url`/`api_key` —
-  those are the conventional override kwarg names across LangChain's chat model integrations
-  (OpenAI, Anthropic, Mistral, ...), so this isn't specific to any one provider.
+  model/provider is a string change, not a code change.
+- **`base_url`/`api_key` are required, with no env var fallback** — those are the conventional override
+  kwarg names across LangChain's chat model integrations (OpenAI, Anthropic, Mistral, ...), applied
+  generically regardless of provider. Every caller, whether it's a direct `invoke`/`stream` call or one
+  made through `Orchestrator`, must say explicitly which account it's using; nothing in this package
+  reads `GENAI_API_HOST`/`GENAI_API_KEY` (or any other credential env var) itself. The *application*
+  embedding this package is expected to read those once (e.g. at its own entry point / composition
+  root) and pass the values down explicitly. `.env` is still auto-loaded on import via `python-dotenv`,
+  for convenience of whoever does that one read.
 
 ### Orchestrator
 
 ```python
-run_orchestrated(*, query, config: OrchestratorConfig) -> OrchestratorResponse
+Orchestrator(*, agent_id, genai_host, genai_key, cache_db, embedding_model=None)
+orchestrator.run(*, query, config: OrchestratorConfig) -> OrchestratorResponse
 ```
 
-- `OrchestratorConfig` — everything the orchestrator needs for one query: `model`, `judge_model`,
-  `persona`, `guardrails`, `scope`, plus optional `tools`/`tool_executor`, `max_tokens`, `temperature`,
+- Construct one `Orchestrator` per agent and reuse it across calls to `run` — each instance builds its
+  own compiled graph, cache pair, and embedder once, rather than rebuilding them per query.
+- `agent_id`, `genai_host`, `genai_key`, and `cache_db` are all required, with **no env var fallback**:
+  which account an agent talks to and which file its persistent cache lives in are explicit per-agent
+  choices, not something to pick up silently from the environment. This is what lets multiple
+  independently-built agents share this package while staying isolated from each other's
+  credentials/cache. `agent_id` is tagged on every span this orchestrator emits (see Tracing below), so
+  traces stay attributable to a specific agent even though trace storage itself is shared.
+- `embedding_model` is optional and falls back to `KCW_AGENT_EMBEDDING_MODEL` (then a hardcoded
+  default) when omitted — a lower-priority setting than the other four, so an env fallback here is fine.
+- `OrchestratorConfig` — everything `run` needs for one query: `model`, `judge_model`, `persona`,
+  `guardrails`, `scope`, plus optional `tools`/`tool_executor`, `max_tokens`, `temperature`,
   `model_kwargs`, `match_threshold`, `max_retries`, `max_tool_iterations`.
 - `OrchestratorResponse` — `{ text, source, tags, judge_result? }`. `source` is one of
   `"cache_rewrite"`, `"cache_fallback"`, `"full_reasoning"`, `"needs_human_feedback"`,
@@ -57,18 +71,22 @@ vs. "how to bake a cheesecake"), redoing the full tool-call + reasoning pass to 
 tokens and latency for no benefit.
 
 - **Matching is semantic, not exact-text**: queries are embedded via an LLM provider's embedding API
-  (`init_embeddings`, default `openai:text-embedding-3-small`, overridable via
-  `KCW_AGENT_EMBEDDING_MODEL`) and compared by cosine similarity.
+  (`init_embeddings`, default `openai:text-embedding-3-small`, overridable via `embedding_model`/
+  `KCW_AGENT_EMBEDDING_MODEL`) and compared by cosine similarity. The embedder is built per-`Orchestrator`
+  from that orchestrator's own `genai_host`/`genai_key`, so it's never pointed at an account its caller
+  didn't explicitly choose.
 - **Isolation**: every entry is keyed by `scope` (e.g. `"{user_id}:{purpose}"`) and `CacheKind`
   (`TOOL_OUTPUT`, `REASONING`, `MILESTONE`, `CONTEXT`), so one user/purpose's cached results never leak
-  into another's, and different categories of cached content don't collide with each other.
+  into another's, and different categories of cached content don't collide with each other. At a
+  coarser level, each `Orchestrator` gets its own cache pair (built from its own required `cache_db`),
+  so separate agents never share cache storage either.
 - **Short TTLs by design**: cached facts and reasoning go stale. TTLs default short (minutes, not
   hours) specifically so a cache hit stays grounded to what was actually true when it was computed,
   rather than serving confidently wrong answers forever.
 - **Two tiers**, matching two different lifetimes:
   - `conversation_cache` — in-process `InMemoryStore`, dies with the process. Default TTL 30 min.
-  - `persistent_cache` — local SQLite file, survives process restarts on the same host. Default TTL
-    15 min.
+  - `persistent_cache` — local SQLite file at the orchestrator's `cache_db` path, survives process
+    restarts on the same host. Default TTL 15 min.
 - **No external store.** Both tiers are local-only. `CacheStore` is a small `Protocol`
   (`add(...)` / `best_match(...)` / `invalidate(...)`) so a different backend could be swapped in
   later without changing `SemanticCache`'s interface, but nothing currently implements one besides

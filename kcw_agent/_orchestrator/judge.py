@@ -77,6 +77,8 @@ def validate(
     persona: str,
     guardrails: str,
     judge_model: str,
+    base_url: str,
+    api_key: str,
 ) -> JudgeResult:
     """Runs the gated-AND rubric check via a separate (ideally mid-tier,
     different-provider) model, constrained to structured per-criterion
@@ -95,6 +97,8 @@ def validate(
         system=_JUDGE_SYSTEM,
         max_tokens=512,
         tools=[_VERDICT_TOOL],
+        base_url=base_url,
+        api_key=api_key,
     )
 
     verdict_call = next((tc for tc in response.tool_calls if tc.name == "submit_verdict"), None)

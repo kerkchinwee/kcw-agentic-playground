@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 from collections.abc import Iterator
 from typing import Any
 
@@ -23,30 +22,26 @@ def _build_llm(
     max_tokens: int,
     tools: list[ToolSpec] | None,
     model_kwargs: dict[str, Any],
+    base_url: str,
+    api_key: str,
 ) -> Any:
     """Reaches any backend LangChain supports (Ollama, HuggingFace, Together, etc.)
     via its universal `init_chat_model`. `model` must use LangChain's
     "provider:model_name" syntax (e.g. "ollama:llama3.1"), and the matching
     integration package (e.g. langchain-ollama) must be installed.
 
-    Only `model` and `max_tokens` are mandatory. Everything else - temperature,
-    thinking/reasoning effort, top_p, etc. - is optional and only sent if the
-    caller actually provided it; unsupported ones surface as a normal error
-    from the provider rather than being silently dropped.
+    Only `model` and `max_tokens` are mandatory among the provider-agnostic
+    settings - temperature, thinking/reasoning effort, top_p, etc. are
+    optional and only sent if the caller actually provided them; unsupported
+    ones surface as a normal error from the provider rather than being
+    silently dropped.
 
-    If `GENAI_API_HOST`/`GENAI_API_KEY` are set, they're applied as
-    `base_url`/`api_key` regardless of provider - those are the conventional
-    override kwarg names across LangChain's chat model integrations (OpenAI,
-    Anthropic, Mistral, ...), not something specific to one provider.
+    `base_url`/`api_key` are required, with no env var fallback: every caller,
+    `Orchestrator`-driven or standalone `invoke`/`stream`, must say explicitly
+    which account it's using.
     """
-    kwargs: dict[str, Any] = {"max_tokens": max_tokens}
+    kwargs: dict[str, Any] = {"max_tokens": max_tokens, "base_url": base_url, "api_key": api_key}
     kwargs.update({k: v for k, v in model_kwargs.items() if v is not None})
-
-    genai_host = os.environ.get("GENAI_API_HOST")
-    genai_key = os.environ.get("GENAI_API_KEY")
-    if genai_host and genai_key:
-        kwargs.setdefault("base_url", genai_host)
-        kwargs.setdefault("api_key", genai_key)
 
     llm = init_chat_model(model, **kwargs)
     if tools:
@@ -91,6 +86,8 @@ def invoke(
     system: str | None,
     max_tokens: int,
     tools: list[ToolSpec] | None,
+    base_url: str,
+    api_key: str,
     **model_kwargs: Any,
 ) -> ModelResponse:
     with _tracing.tracer.start_as_current_span("llm.invoke") as span:
@@ -103,7 +100,14 @@ def invoke(
         if tools:
             span.set_attribute("llm.tool_names", [t.name for t in tools])
 
-        llm = _build_llm(model=model, max_tokens=max_tokens, tools=tools, model_kwargs=model_kwargs)
+        llm = _build_llm(
+            model=model,
+            max_tokens=max_tokens,
+            tools=tools,
+            model_kwargs=model_kwargs,
+            base_url=base_url,
+            api_key=api_key,
+        )
         lc_messages = _build_messages(messages, system)
 
         response = llm.invoke(lc_messages)
@@ -145,6 +149,8 @@ def stream(
     system: str | None,
     max_tokens: int,
     tools: list[ToolSpec] | None,
+    base_url: str,
+    api_key: str,
     **model_kwargs: Any,
 ) -> Iterator[str]:
     """Yields text chunks as they arrive. Tool calls and usage are only
@@ -159,7 +165,14 @@ def stream(
         if model_kwargs:
             span.set_attribute("llm.model_kwargs", json.dumps(model_kwargs, default=str))
 
-        llm = _build_llm(model=model, max_tokens=max_tokens, tools=tools, model_kwargs=model_kwargs)
+        llm = _build_llm(
+            model=model,
+            max_tokens=max_tokens,
+            tools=tools,
+            model_kwargs=model_kwargs,
+            base_url=base_url,
+            api_key=api_key,
+        )
         lc_messages = _build_messages(messages, system)
 
         chunks: list[str] = []

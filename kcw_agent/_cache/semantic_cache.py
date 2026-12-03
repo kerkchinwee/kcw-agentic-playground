@@ -5,7 +5,7 @@ from typing import Any
 from .store import CacheStore
 from .types import CacheHit, CacheKind
 
-DEFAULT_THRESHOLD = 0.85
+DEFAULT_THRESHOLD = 0.8
 
 
 class SemanticCache:

@@ -26,7 +26,7 @@ class OrchestratorConfig:
     max_tokens: int = 1024
     temperature: float | None = None
     model_kwargs: dict[str, Any] = field(default_factory=dict)
-    match_threshold: float = 0.85
+    match_threshold: float = 0.8
     max_retries: int = 2
     max_tool_iterations: int = 6
 

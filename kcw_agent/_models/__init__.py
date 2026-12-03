@@ -15,13 +15,20 @@ def invoke(
     max_tokens: int = 1024,
     tools: list[ToolSpec] | None = None,
     temperature: float | None = None,
+    base_url: str,
+    api_key: str,
     **model_kwargs: Any,
 ) -> ModelResponse:
-    """Only `model` and `max_tokens` are required. `temperature` is a common
-    optional sampling param, named here for convenience; anything else
-    provider-specific and optional (e.g. `thinking={"type": "adaptive"}`,
-    `top_p`, ...) can be passed via `**model_kwargs` and is forwarded as-is -
-    unset ones are simply never sent, no hardcoded allowlist to maintain.
+    """`model`, `max_tokens`, `base_url`, and `api_key` are required.
+    `temperature` is a common optional sampling param, named here for
+    convenience; anything else provider-specific and optional (e.g.
+    `thinking={"type": "adaptive"}`, `top_p`, ...) can be passed via
+    `**model_kwargs` and is forwarded as-is - unset ones are simply never
+    sent, no hardcoded allowlist to maintain.
+
+    `base_url`/`api_key` say which account this call is made against - there
+    is no env var fallback, so every call (whether made directly or via
+    `Orchestrator`) must say explicitly which account it's using.
     """
     return langchain_provider.invoke(
         model=model,
@@ -30,6 +37,8 @@ def invoke(
         max_tokens=max_tokens,
         tools=tools,
         temperature=temperature,
+        base_url=base_url,
+        api_key=api_key,
         **model_kwargs,
     )
 
@@ -42,6 +51,8 @@ def stream(
     max_tokens: int = 1024,
     tools: list[ToolSpec] | None = None,
     temperature: float | None = None,
+    base_url: str,
+    api_key: str,
     **model_kwargs: Any,
 ) -> Iterator[str]:
     return langchain_provider.stream(
@@ -51,6 +62,8 @@ def stream(
         max_tokens=max_tokens,
         tools=tools,
         temperature=temperature,
+        base_url=base_url,
+        api_key=api_key,
         **model_kwargs,
     )
 

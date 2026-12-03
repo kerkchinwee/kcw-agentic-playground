@@ -4,9 +4,9 @@ import json
 import sqlite3
 import time
 import uuid
+from collections.abc import Callable
 from typing import Any, Protocol
 
-from ._embeddings import embed
 from ._similarity import get_cosine_similarity
 from .types import CacheEntry, CacheHit, CacheKind
 
@@ -40,8 +40,9 @@ class InMemoryStore(CacheStore):
     process, which is fine since that's also the context's natural lifetime.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, embed: Callable[[str], list[float]]) -> None:
         self._entries: list[CacheEntry] = []
+        self._embed = embed
 
     def add(
         self,
@@ -58,7 +59,7 @@ class InMemoryStore(CacheStore):
                 scope=scope,
                 kind=kind,
                 query=query,
-                embedding=embed(query),
+                embedding=self._embed(query),
                 result=result,
                 created_at=time.time(),
                 ttl_seconds=ttl_seconds,
@@ -74,7 +75,7 @@ class InMemoryStore(CacheStore):
         candidates = [e for e in self._entries if e.scope == scope and e.kind == kind]
         if not candidates:
             return None
-        query_embedding = embed(query)
+        query_embedding = self._embed(query)
         best = max(candidates, key=lambda e: get_cosine_similarity(e.embedding, query_embedding))
         if get_cosine_similarity(best.embedding, query_embedding) < threshold:
             return None
@@ -90,8 +91,9 @@ class SqliteStore:
     keeping across turns/runs, but not shared across hosts/Lambda instances.
     """
 
-    def __init__(self, path: str) -> None:
+    def __init__(self, path: str, embed: Callable[[str], list[float]]) -> None:
         self._path = path
+        self._embed = embed
         with self._connect() as conn:
             conn.execute(
                 """
@@ -135,7 +137,7 @@ class SqliteStore:
                     scope,
                     kind.value,
                     query,
-                    json.dumps(embed(query)),
+                    json.dumps(self._embed(query)),
                     json.dumps(result),
                     time.time(),
                     ttl_seconds,
@@ -157,7 +159,7 @@ class SqliteStore:
         if not rows:
             return None
 
-        query_embedding = embed(query)
+        query_embedding = self._embed(query)
         best_id: str | None = None
         best_result: Any = None
         best_score = -1.0
