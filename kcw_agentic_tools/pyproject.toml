@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kcw-agentic-tools"
+version = "0.1.0"
+description = "Generic, reusable tool implementations for agents built on kcw_agent"
+requires-python = ">=3.11"
+dependencies = [
+    "certifi",
+    "ddgs",
+]
+
+[tool.setuptools]
+packages = ["kcw_agentic_tools"]
+package-dir = {"kcw_agentic_tools" = "."}

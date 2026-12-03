@@ -21,8 +21,11 @@ _VERDICT_TOOL = ToolSpec(
             "groundedness": {
                 "type": "boolean",
                 "description": (
-                    "Is every factual claim in the response traceable to the "
-                    "provided reasoning/tool output, with nothing fabricated beyond it?"
+                    "Is every factual claim in the response traceable to the provided tool-call "
+                    "transcript (when one is given) or otherwise general/non-specific knowledge, with "
+                    "nothing fabricated beyond it? If a tool transcript is given, check claims against "
+                    "it directly - don't assume fabrication just because a claim is specific. If no "
+                    "tool transcript is given, judge groundedness against general knowledge only."
                 ),
             },
             "guardrail_compliance": {
@@ -74,6 +77,7 @@ def validate(
     *,
     query: str,
     reasoning_text: str,
+    tool_transcript: str | None = None,
     persona: str,
     guardrails: str,
     judge_model: str,
@@ -83,12 +87,23 @@ def validate(
     """Runs the gated-AND rubric check via a separate (ideally mid-tier,
     different-provider) model, constrained to structured per-criterion
     boolean output rather than free-form critique - see README for why.
+
+    `tool_transcript`, when given, is the actual tool calls/results made while
+    producing `reasoning_text` - without it the judge has no way to check
+    `groundedness` and will assume any specific-looking claim is fabricated,
+    even when a tool call genuinely produced it.
     """
+    tool_section = (
+        f"\n\nTool calls made while producing the response (ground truth for groundedness):\n{tool_transcript}"
+        if tool_transcript
+        else "\n\nNo tools were called while producing this response."
+    )
     prompt = (
         f"Persona/guardrails the candidate response was supposed to follow:\n"
         f"Persona: {persona}\nGuardrails: {guardrails}\n\n"
         f"User query: {query}\n\n"
         f"Candidate response:\n{reasoning_text}"
+        f"{tool_section}"
     )
 
     response = _models.invoke(

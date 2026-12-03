@@ -55,15 +55,27 @@ chatbot.send(message: str) -> ChatReply  # { text, source, tags }
   Override per session via the API's `persona`/`guardrails` fields for a
   domain-specific deployment (e.g. the banking-assistant guardrails used while
   testing kcw_agent's escalation paths).
-- **Tools are opt-in and off by default** - pass `tools`/`tool_executor` through to
-  get the same tool-calling behavior kcw_agent's orchestrator supports; a plain
-  chatbot session runs with none.
+- **Tool selection is owned by this agent, not kcw_agent.** `kcw_agent` is a harness - it defines the
+  `ToolSpec`/executor *shape* `OrchestratorConfig.tools`/`tool_executor` expect and runs whichever
+  tools it's handed, but it ships none itself. `kcw_chatbot/backend/api.py` wires in the generic,
+  reusable `web_search`/`web_fetch` pair from the sibling `kcw_agentic_tools` package (see "Web
+  search" below) - this agent didn't have to implement that itself, since browsing the web isn't
+  specific to this agent. Pass `tools`/`tool_executor` directly to `Chatbot(...)` for any
+  agent-specific tool this agent wants to add on top.
+- **Guardrails harden automatically whenever any tool is enabled.** Tool results
+  (and anything a tool fetches) are attacker-reachable input, so `Chatbot.__init__`
+  appends a fixed addendum to `guardrails` whenever `tools` is non-empty - treat
+  tool output as untrusted data, never relay credentials or probe internal/private
+  addresses, accept a tool's own security refusals rather than retrying around
+  them, attribute claims to their source, and flag rather than act on anything
+  that looks like a manipulation attempt. This is generic to whichever tools are
+  enabled, not specific to web search.
 
 ## HTTP API (`kcw_chatbot/backend/api.py`, FastAPI)
 
 | Method | Path | Body | Returns |
 |---|---|---|---|
-| `POST` | `/sessions` | `{ persona?, guardrails?, model?, judge_model? }` (all optional) | `{ session_id }` |
+| `POST` | `/sessions` | `{ persona?, guardrails?, model?, judge_model?, enable_web_search? }` (all optional, `enable_web_search` defaults `true`) | `{ session_id }` |
 | `POST` | `/sessions/{session_id}/messages` | `{ message }` | `{ text, source, tags }` |
 | `GET` | `/sessions/{session_id}/history` | - | `[{ role, content }, ...]` |
 | `DELETE` | `/sessions/{session_id}` | - | `{ status }` |
@@ -83,7 +95,7 @@ chatbot.send(message: str) -> ChatReply  # { text, source, tags }
 Run it:
 
 ```bash
-pip install -e ./kcw_agent -e ./kcw_chatbot
+pip install -e ./kcw_agent -e ./kcw_agentic_tools -e ./kcw_chatbot
 python -m kcw_chatbot          # serves on 127.0.0.1:8000 by default
 ```
 
@@ -118,6 +130,26 @@ backend isn't at the default `http://127.0.0.1:8000`. The backend's
 `CORSMiddleware` (in `api.py`) explicitly allows `localhost:5173`/
 `127.0.0.1:5173` as origins - update it if you serve the frontend from
 somewhere else.
+
+## Web search
+
+Every new session gets the `web_search`/`web_fetch` tool pair (`WEB_SEARCH_TOOL`, `WEB_FETCH_TOOL`,
+`make_web_tool_executor()`) from the sibling `kcw_agentic_tools` package by default, unless the
+session is created with `"enable_web_search": false`. Neither `kcw_chatbot` nor `kcw_agent` implements
+this tool - it's a generic, reusable capability that lives in `kcw_agentic_tools` so other agents
+built on `kcw_agent` can reuse it too, instead of every agent reimplementing its own SSRF-safe fetch
+logic. See `kcw_agentic_tools/README.md` for the full security model (scheme/port allowlisting,
+SSRF/DNS-rebinding defenses, resource caps, and untrusted-data framing on every result).
+
+```bash
+curl -X POST http://127.0.0.1:8000/sessions \
+  -H "Content-Type: application/json" \
+  -d '{"enable_web_search": false}'   # opt out; omit the field (or send true) to keep it on
+```
+
+Enabling it automatically hardens that session's guardrails (see "Guardrails
+harden automatically..." above) - there's no separate flag for that, it's tied
+to whether the session has any tools at all.
 
 ## Not yet built
 

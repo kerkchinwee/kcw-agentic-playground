@@ -204,6 +204,7 @@ def build_graph(
 
         messages: list[dict[str, str]] = [{"role": "user", "content": user_content}]
         response = None
+        transcript_entries: list[str] = []
 
         with _tracing.tracer.start_as_current_span("orchestrator.full_reasoning") as span:
             span.set_attribute("retries", state.get("retries", 0))
@@ -232,6 +233,9 @@ def build_graph(
                         result = cfg.tool_executor(tc.name, tc.arguments)
                         tool_span.set_attribute("tool.result", str(result))
                     tool_results.append(f"{tc.name} -> {result}")
+                    transcript_entries.append(
+                        f"{tc.name}({json.dumps(tc.arguments, default=str)}) -> {result}"
+                    )
 
                 messages.append({"role": "assistant", "content": response.text or "(calling tools)"})
                 messages.append({"role": "user", "content": "Tool results:\n" + "\n".join(tool_results)})
@@ -239,6 +243,9 @@ def build_graph(
             span.set_attribute("tool_iterations", iterations)
             text = response.text.strip()
             span.set_attribute("reasoning_text", text)
+            tool_transcript = "\n".join(transcript_entries) if transcript_entries else None
+            if tool_transcript:
+                span.set_attribute("tool_transcript", tool_transcript)
 
             marker_text = text
             if len(marker_text) >= 2 and marker_text[0] == marker_text[-1] and marker_text[0] in "`\"'":
@@ -251,15 +258,16 @@ def build_graph(
                 if category not in _NEEDS_HUMAN_CATEGORIES:
                     category, reason = "other", remainder
                 span.set_attribute("escalation", category)
-                return {"reasoning_text": reason.strip(), "escalation": category}
+                return {"reasoning_text": reason.strip(), "escalation": category, "tool_transcript": tool_transcript}
             if marker_text.startswith(_NEEDS_CLARIFICATION_PREFIX):
                 span.set_attribute("escalation", "needs_clarification")
                 return {
                     "reasoning_text": marker_text[len(_NEEDS_CLARIFICATION_PREFIX):].strip(),
                     "escalation": "needs_clarification",
+                    "tool_transcript": tool_transcript,
                 }
 
-        return {"reasoning_text": response.text}
+        return {"reasoning_text": response.text, "tool_transcript": tool_transcript}
 
     def _judge(state: GraphState) -> dict:
         cfg = state["config"]
@@ -267,6 +275,7 @@ def build_graph(
             result = judge_mod.validate(
                 query=state["query"],
                 reasoning_text=state["reasoning_text"],
+                tool_transcript=state.get("tool_transcript"),
                 persona=cfg.persona,
                 guardrails=cfg.guardrails,
                 judge_model=cfg.judge_model,

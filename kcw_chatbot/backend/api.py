@@ -6,6 +6,7 @@ import uuid
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from kcw_agentic_tools import WEB_FETCH_TOOL, WEB_SEARCH_TOOL, make_web_tool_executor
 from pydantic import BaseModel
 
 from .chatbot import ChatReply, Chatbot
@@ -39,6 +40,7 @@ class CreateSessionRequest(BaseModel):
     guardrails: str | None = None
     model: str | None = None
     judge_model: str | None = None
+    enable_web_search: bool = True
 
 
 class CreateSessionResponse(BaseModel):
@@ -80,9 +82,18 @@ def create_session(request: CreateSessionRequest) -> CreateSessionResponse:
     Every field is optional - omit all of them to get kcw_chatbot's default
     general-purpose persona/guardrails/model, or override any subset per session
     (e.g. a different persona for a different deployment of the same backend).
+
+    Web search is on by default (`enable_web_search`) - Chatbot hardens its
+    guardrails automatically whenever any tool is enabled, see chatbot.py.
     """
     session_id = str(uuid.uuid4())
-    overrides = {k: v for k, v in request.model_dump().items() if v is not None}
+    payload = request.model_dump()
+    enable_web_search = payload.pop("enable_web_search")
+    overrides = {k: v for k, v in payload.items() if v is not None}
+
+    if enable_web_search:
+        overrides["tools"] = [WEB_SEARCH_TOOL, WEB_FETCH_TOOL]
+        overrides["tool_executor"] = make_web_tool_executor()
 
     with _registry_lock:
         _sessions[session_id] = Chatbot(

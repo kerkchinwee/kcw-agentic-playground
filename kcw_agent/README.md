@@ -239,3 +239,25 @@ step that led there — not just the final answer.
   later without a separate ingestion step.
 - **Known gap**: spans record total call duration, not time-to-first-token/time-per-output-token —
   meaningful only for the streaming path (`stream()`), which the orchestrator doesn't currently use.
+
+### No built-in tools, by design
+
+`kcw_agent` ships zero concrete tools. `OrchestratorConfig.tools`/`tool_executor` accept any
+`ToolSpec`/executor pair — the harness only defines that *shape* (see `_models.types.ToolSpec`) and
+runs whichever tools it's handed through `full_reasoning`'s tool-call loop. Which tools exist, what
+they're allowed to touch, and how aggressively to constrain them are product decisions, not harness
+infrastructure.
+
+Two sibling packages supply those decisions instead:
+
+- **`kcw_agentic_tools`** — generic, reusable tool implementations (e.g. `web_search`/`web_fetch`)
+  that any agent built on `kcw_agent` can import as-is, so capabilities generic enough to be shared
+  (SSRF-safe web browsing, etc.) aren't reimplemented per agent.
+- **The agent itself** (e.g. `kcw_chatbot`) — owns its persona, its customized guardrails, and which
+  tools (from `kcw_agentic_tools`, its own agent-specific tools, or both) it wires into
+  `OrchestratorConfig.tools`/`tool_executor`. A banking assistant and a cooking assistant calling the
+  same `Orchestrator` have no business sharing a bundled tool list or guardrail text.
+
+See `kcw_agentic_tools/README.md` for the reusable tools and their security model, and
+`kcw_chatbot/README.md` for how an agent selects and wires tools in, including the guardrail
+addendum that goes with enabling any of them.

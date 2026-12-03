@@ -48,6 +48,7 @@ class GraphState(TypedDict, total=False):
     provider_reachable: bool
 
     reasoning_text: str
+    tool_transcript: str | None  # tool_name(args) -> result, one per call made during full_reasoning
     is_stale: bool
     escalation: str | None  # "tool_unavailable" | "sensitive_data" | "policy" | "other" | "needs_clarification"
 
